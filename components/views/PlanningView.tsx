@@ -1,8 +1,12 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type ReactNode } from 'react';
 import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
 import { Plus, Search, Notebook, Trash2, Edit3, Check, X, Bell, BookOpen, User } from 'lucide-react';
+import StudentFolders from './StudentFolders';
+
+// Pastas por aluno (abas): liberadas so para a conta da Nicolle
+const TEACHER_ID_COM_PASTAS = '70e7350d-8f8e-4a14-9588-56fe024b77a7';
 
 const CATEGORIES = [
   { value: 'plano', label: 'Plano de aula', color: 'bg-purple-100 text-purple-700', border: 'border-l-purple-500' },
@@ -25,6 +29,11 @@ interface Note {
 }
 
 export default function PlanningView({ user }: { user?: any }) {
+  if (user?.id !== TEACHER_ID_COM_PASTAS) return <PlanningNotes user={user} />;
+  return <StudentFolders user={user} renderGeral={(tabs) => <PlanningNotes user={user} tabs={tabs} />} />;
+}
+
+function PlanningNotes({ user, tabs }: { user?: any; tabs?: ReactNode }) {
   const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -125,6 +134,8 @@ export default function PlanningView({ user }: { user?: any }) {
           <Plus size={16} /> Nova nota
         </button>
       </div>
+
+      {tabs}
 
       <div className="flex bg-gray-100 p-1 rounded-xl">
         {[{ value: 'todas', label: 'Todas' }, ...CATEGORIES].map(c => (
