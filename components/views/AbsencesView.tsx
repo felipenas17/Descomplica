@@ -256,13 +256,13 @@ export default function AbsencesView() {
   const pagaveisMarcadas = pagamentoBase.filter((s: any) => {
     if (!s.attendance_status) return false;
     const st = (s.attendance_status || '').toLowerCase();
-    if (s.professor_liberado) return false; // liberada, vaga substituida, ou reposicao ja paga antes do sistema -> nunca conta
+    if (s.professor_liberado && !(Number(s.horas_pagas) > 0)) return false; // liberada, vaga substituida, ou reposicao ja paga antes do sistema -> nunca conta (exceto horas parciais em horas_pagas, ex.: 30min de espera)
     if (reposicaoJaPaga(s)) return false; // reposicao de aula original ja paga -> nao conta de novo
     if (st === 'feriado' && semFeriado(s) && isFeriado(s.date)) return false; // contrato nao paga feriado (15/10 Dia dos Professores nao esta na tabela de feriados -> conta)
     return true;
   });
   const pagRepoJaPagas = pagamentoBase.filter((s: any) => !!s.attendance_status && !s.professor_liberado && reposicaoJaPaga(s)).length;
-  const pagLiberadas = pagamentoBase.filter((s: any) => (s.attendance_status || '').toLowerCase() === 'falta' && s.professor_liberado && !vagaSubstituidaPor(s)).length;
+  const pagLiberadas = pagamentoBase.filter((s: any) => (s.attendance_status || '').toLowerCase() === 'falta' && s.professor_liberado && !(Number(s.horas_pagas) > 0) && !vagaSubstituidaPor(s)).length;
   const pagVagasSubstituidas = pagamentoBase.filter((s: any) => (s.attendance_status || '').toLowerCase() === 'falta' && s.professor_liberado && !!vagaSubstituidaPor(s)).length;
   const pagaveisFeriadoNovo = pagamentoBase.filter((s: any) => !s.attendance_status && isFeriado(s.date) && !semFeriado(s));
   const pagaveis =[...pagaveisMarcadas, ...pagaveisFeriadoNovo];
@@ -274,6 +274,7 @@ export default function AbsencesView() {
   const pagSemMarcacao = pagSemMarcacaoLista.length;
   // Nem toda aula dura 1h - calcula pelo tempo real (1h30 conta 1.5x, por exemplo).
   const getDuracaoHoras = (s: any) => {
+    if (s.professor_liberado && Number(s.horas_pagas) > 0) return Number(s.horas_pagas); // aula liberada com horas parciais pagas (ex.: 0.5 = 30min de espera)
     if (!s.start_time || !s.end_time) return 1;
     const [h1, m1] = s.start_time.split(':').map(Number);
     const [h2, m2] = s.end_time.split(':').map(Number);
@@ -409,7 +410,7 @@ export default function AbsencesView() {
       if (s.motivo_falta) obsParts.push(escHtml(s.motivo_falta));
       const vagaPor = vagaSubstituidaPor(s);
       if (vagaPor) obsParts.push('<b>Vaga substituída por ' + escHtml(vagaPor) + '</b>');
-      else if (s.status === 'falta_confirmada' && s.professor_liberado) obsParts.push('<b>Professora liberada</b>');
+      else if (s.status === 'falta_confirmada' && s.professor_liberado) obsParts.push(Number(s.horas_pagas) > 0 ? '<b>Professora liberada — conta ' + Math.round(Number(s.horas_pagas) * 60) + 'min</b>' : '<b>Professora liberada</b>');
       const substQuem = substituindoQuem(s);
       if (substQuem) obsParts.push('<b>Substituindo ' + escHtml(substQuem) + '</b>');
       const profSubst = professoraSubstituida(s);
