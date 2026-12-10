@@ -247,6 +247,7 @@ export default function AbsencesView() {
     return ids.some((oid: string) => {
       const o = schedPorId.get(oid);
       if (!o) return false;
+      if (o.desconto_folha_em) return false; // original ja descontada da professora que nao vai repor: a reposicao conta pra quem der
       if (o.date && o.date >= '2026-07-27' && o.date <= '2026-07-31') return false; // original do recesso: nao foi paga
       if (o.date && o.date < '2026-07-27') return true;
       return !!o.attendance_status && !o.professor_liberado;
@@ -285,6 +286,15 @@ export default function AbsencesView() {
   const valorPorAula = gradeMensal > 0 ? valorMensal / gradeMensal : 0; // valor de 1 aula padrao (1h) = valor por hora
   const valorCalculado = totalHoras * valorPorAula;
   const fmtMoeda = (v: number) => (v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  // Descontos: aulas ja pagas em periodos anteriores que a professora nao vai repor.
+  // A aula guarda em desconto_folha_em a data (dentro do periodo da folha) em que o desconto entra.
+  const descontosLista = !filterTeacher ? [] : schedules
+    .filter((s: any) => s.teacher_id === filterTeacher && !!s.desconto_folha_em &&
+      (!filterDateFrom || s.desconto_folha_em >= filterDateFrom) && (!filterDateTo || s.desconto_folha_em <= filterDateTo))
+    .sort((a: any, b: any) => (a.date + a.start_time).localeCompare(b.date + b.start_time));
+  const descontoHoras = descontosLista.reduce((acc: number, s: any) => acc + getDuracaoHoras(s), 0);
+  const descontoValor = descontoHoras * valorPorAula;
+  const valorAPagar = valorCalculado - descontoValor;
 
   const getStatusLabel = (s: any) => {
     if (s.status === 'falta_confirmada') return { label: '', color: '' };
@@ -308,8 +318,10 @@ export default function AbsencesView() {
   };
 
   const abrirPagamento = () => {
-    setPayAmount(valorCalculado.toFixed(2));
-    setPayNotes('');
+    setPayAmount(valorAPagar.toFixed(2));
+    setPayNotes(descontosLista.length > 0
+      ? 'Desconto de ' + descontosLista.length + ' reposição(ões) pendente(s) não realizada(s): ' + descontosLista.map((s: any) => (s.student_name || '').trim().split(/\s+/)[0] + ' ' + s.date.split('-').reverse().slice(0, 2).join('/')).join(', ')
+      : '');
     setPayDone(false);
     setLastPayIds(null);
     setShowPayPanel(true);
@@ -402,17 +414,30 @@ export default function AbsencesView() {
       if (substQuem) obsParts.push('<b>Substituindo ' + escHtml(substQuem) + '</b>');
       const profSubst = professoraSubstituida(s);
       if (profSubst) obsParts.push('<b>Substituindo a professora ' + escHtml(profSubst) + '</b>');
+      if (s.desconto_folha_em) obsParts.push('<b>Descontada na folha de ' + fmtDate(s.desconto_folha_em) + '</b>');
       const origIds = (s.reposicao_de_ids && s.reposicao_de_ids.length > 0) ? s.reposicao_de_ids : (s.reposicao_de_id ? [s.reposicao_de_id] : []);
       const origs = origIds.map((oid: string) => schedules.find((x: any) => x.id === oid)).filter(Boolean);
       origs.forEach((o: any) => {
         const [oy,om,od] = (o.date||'').split('-');
-        const jaPago = (o.date && o.date >= '2026-07-27' && o.date <= '2026-07-31') ? ' (original do recesso - conta)' : (o.date && o.date < '2026-07-27' ? ' (ja paga anteriormente)' : ((o.attendance_status && !o.professor_liberado) ? ' (ja paga na aula original - nao conta)' : ''));
+        const jaPago = o.desconto_folha_em ? ' (original descontada da professora - conta)' : (o.date && o.date >= '2026-07-27' && o.date <= '2026-07-31') ? ' (original do recesso - conta)' : (o.date && o.date < '2026-07-27' ? ' (ja paga anteriormente)' : ((o.attendance_status && !o.professor_liberado) ? ' (ja paga na aula original - nao conta)' : ''));
         obsParts.push('Reposição da aula de '+(od||'')+'/'+(om||'')+' com '+escHtml(o.teacher_name||'')+jaPago);
       });
       const obs = obsParts.join(' — ');
       return '<tr><td>'+(d||'')+'/'+( m||'')+'</td><td>'+(s.start_time||'')+'-'+(s.end_time||'')+'</td><td>'+(s.student_name||'')+'</td><td>'+durLabel+'</td><td><span style="display:inline-block;font-size:10px;font-weight:600;padding:2px 8px;border-radius:4px;background:'+stColor+'">'+st+'</span></td><td style="font-size:10px;color:#6B7280">'+obs+'</td></tr>';
     }).join('');
-    const html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><style>*{margin:0;padding:0;box-sizing:border-box}body{font-family:Calibri,Arial,sans-serif;color:#1F2937}.hdr{background:#7C3AED;padding:20px 24px;color:#fff}.logo{font-size:18px;font-weight:700}.sub{font-size:13px;opacity:.8;margin-top:2px}.info{display:flex;justify-content:space-between;padding:12px 24px;background:#F8F7FF;border-bottom:1px solid #EDE9FE;font-size:12px}.info div{text-align:center}.info .l{color:#6B7280;margin-bottom:2px}.info .v{font-weight:600}.sec{padding:14px 24px}.sec-t{font-size:12px;font-weight:600;color:#7C3AED;text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;padding-bottom:4px;border-bottom:1px solid #EDE9FE}.mg{display:flex;gap:8px;margin-bottom:4px}.mc{flex:1;background:#F9FAFB;border-radius:6px;padding:10px;text-align:center}.mc .v{font-size:20px;font-weight:600;color:#7C3AED}.mc .lb{font-size:10px;color:#6B7280;margin-top:2px}.mc .s{font-size:10px;color:#9CA3AF}.sg{display:flex;gap:6px;flex-wrap:wrap}.sc{display:flex;align-items:center;gap:6px;padding:6px 10px;background:#F9FAFB;border-radius:6px;min-width:100px}.sc .d{width:6px;height:6px;border-radius:50%}.sc .v{font-size:16px;font-weight:600}.sc .lb{font-size:10px;color:#6B7280}table{width:100%;border-collapse:collapse;font-size:11px}th{text-align:left;padding:6px 8px;background:#F9FAFB;color:#6B7280;font-weight:600;border-bottom:1px solid #E5E7EB}td{padding:6px 8px;border-bottom:.5px solid #F3F4F6}.tot{padding:12px 24px;background:#F8F7FF;display:flex;justify-content:space-between;align-items:center;border-top:1px solid #EDE9FE}.tot .lb{font-size:13px;color:#6B7280}.tot .v{font-size:20px;font-weight:600;color:#7C3AED}.ft{padding:10px 24px;background:#F9FAFB;border-top:.5px solid #E5E7EB;display:flex;justify-content:space-between;font-size:10px;color:#9CA3AF}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}</style></head><body><div class="hdr"><div class="logo">Descomplica</div><div class="sub">Relat\u00f3rio de aulas \u2014 '+teacherName+'</div></div><div class="info"><div><div class="l">Per\u00edodo</div><div class="v">'+periodo+'</div></div><div><div class="l">Professora</div><div class="v">'+teacherName+'</div></div><div><div class="l">Gerado em</div><div class="v">'+new Date().toLocaleDateString('pt-BR')+'</div></div></div><div class="sec"><div class="sec-t">Aulas por dura\u00e7\u00e3o</div><div class="mg"><div class="mc"><div class="v">'+aulas1h+'</div><div class="lb">Aulas de 1 hora</div><div class="s">'+aulas1h+'h</div></div><div class="mc"><div class="v">'+aulas1h30+'</div><div class="lb">Aulas de 1h30</div><div class="s">'+aulas1h30+'h30</div></div><div class="mc"><div class="v">'+aulas2h+'</div><div class="lb">Aulas de 2 horas</div><div class="s">'+(aulas2h*2)+'h</div></div></div></div><div class="sec"><div class="sec-t">Status</div><div class="sg"><div class="sc"><div class="d" style="background:#16A34A"></div><div><div class="v">'+concluidas+'</div><div class="lb">Conclu\u00eddas</div></div></div><div class="sc"><div class="d" style="background:#DC2626"></div><div><div class="v">'+faltas+'</div><div class="lb">Faltas</div></div></div><div class="sc"><div class="d" style="background:#F59E0B"></div><div><div class="v">'+justificadas+'</div><div class="lb">Justificadas</div></div></div><div class="sc"><div class="d" style="background:#2563EB"></div><div><div class="v">'+reposicoes+'</div><div class="lb">Reposi\u00e7\u00f5es</div></div></div><div class="sc"><div class="d" style="background:#F97316"></div><div><div class="v">'+avulsas+'</div><div class="lb">Avulsas</div></div></div></div></div><div class="sec" style="padding-bottom:0"><div class="sec-t">Detalhamento</div><table><thead><tr><th>Data</th><th>Hor\u00e1rio</th><th>Aluno</th><th>Dura\u00e7\u00e3o</th><th>Status</th><th>Observação</th></tr></thead><tbody>'+rows+'</tbody></table></div><div class="tot"><div class="lb">Total de horas-aula</div><div class="v">'+totalHorasStr+'</div></div><div class="ft"><span>Descomplica \u2014 Gest\u00e3o Escolar</span><span>'+new Date().toLocaleDateString('pt-BR')+'</span></div></body></html>';
+    // Bloco de descontos no fim do PDF (so aparece quando a professora tem aula descontada neste periodo)
+    const descontoRows = descontosLista.map((s: any) => {
+      const [dy, dm, dd] = (s.date || '').split('-');
+      const mins = duracao(s.start_time, s.end_time);
+      const durLabel = mins === 60 ? '1h' : mins === 90 ? '1h30' : mins === 120 ? '2h' : mins + 'min';
+      return '<tr><td>' + dd + '/' + dm + '/' + dy + '</td><td>' + (s.start_time || '') + '-' + (s.end_time || '') + '</td><td>' + escHtml(s.student_name || '') + '</td><td>' + durLabel + '</td><td style="color:#991B1B;font-weight:600">-' + fmtMoeda(getDuracaoHoras(s) * valorPorAula) + '</td></tr>';
+    }).join('');
+    const descontoHtml = descontosLista.length === 0 ? '' :
+      '<div class="sec" style="padding-bottom:0"><div class="sec-t">Descontos — aulas já pagas, reposição não realizada</div><table><thead><tr><th>Data da aula</th><th>Horário</th><th>Aluno</th><th>Duração</th><th>Desconto</th></tr></thead><tbody>' + descontoRows + '</tbody></table></div>' +
+      '<div class="tot" style="margin-top:10px"><div class="lb">Valor das aulas (' + totalHorasStr + ')</div><div class="v" style="font-size:15px">' + fmtMoeda(valorCalculado) + '</div></div>' +
+      '<div class="tot" style="border-top:0"><div class="lb">Descontos (' + descontosLista.length + ' aula' + (descontosLista.length > 1 ? 's' : '') + ')</div><div class="v" style="font-size:15px;color:#991B1B">-' + fmtMoeda(descontoValor) + '</div></div>' +
+      '<div class="tot" style="border-top:0"><div class="lb">Valor a pagar</div><div class="v">' + fmtMoeda(valorAPagar) + '</div></div>';
+    const html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><style>*{margin:0;padding:0;box-sizing:border-box}body{font-family:Calibri,Arial,sans-serif;color:#1F2937}.hdr{background:#7C3AED;padding:20px 24px;color:#fff}.logo{font-size:18px;font-weight:700}.sub{font-size:13px;opacity:.8;margin-top:2px}.info{display:flex;justify-content:space-between;padding:12px 24px;background:#F8F7FF;border-bottom:1px solid #EDE9FE;font-size:12px}.info div{text-align:center}.info .l{color:#6B7280;margin-bottom:2px}.info .v{font-weight:600}.sec{padding:14px 24px}.sec-t{font-size:12px;font-weight:600;color:#7C3AED;text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;padding-bottom:4px;border-bottom:1px solid #EDE9FE}.mg{display:flex;gap:8px;margin-bottom:4px}.mc{flex:1;background:#F9FAFB;border-radius:6px;padding:10px;text-align:center}.mc .v{font-size:20px;font-weight:600;color:#7C3AED}.mc .lb{font-size:10px;color:#6B7280;margin-top:2px}.mc .s{font-size:10px;color:#9CA3AF}.sg{display:flex;gap:6px;flex-wrap:wrap}.sc{display:flex;align-items:center;gap:6px;padding:6px 10px;background:#F9FAFB;border-radius:6px;min-width:100px}.sc .d{width:6px;height:6px;border-radius:50%}.sc .v{font-size:16px;font-weight:600}.sc .lb{font-size:10px;color:#6B7280}table{width:100%;border-collapse:collapse;font-size:11px}th{text-align:left;padding:6px 8px;background:#F9FAFB;color:#6B7280;font-weight:600;border-bottom:1px solid #E5E7EB}td{padding:6px 8px;border-bottom:.5px solid #F3F4F6}.tot{padding:12px 24px;background:#F8F7FF;display:flex;justify-content:space-between;align-items:center;border-top:1px solid #EDE9FE}.tot .lb{font-size:13px;color:#6B7280}.tot .v{font-size:20px;font-weight:600;color:#7C3AED}.ft{padding:10px 24px;background:#F9FAFB;border-top:.5px solid #E5E7EB;display:flex;justify-content:space-between;font-size:10px;color:#9CA3AF}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}</style></head><body><div class="hdr"><div class="logo">Descomplica</div><div class="sub">Relat\u00f3rio de aulas \u2014 '+teacherName+'</div></div><div class="info"><div><div class="l">Per\u00edodo</div><div class="v">'+periodo+'</div></div><div><div class="l">Professora</div><div class="v">'+teacherName+'</div></div><div><div class="l">Gerado em</div><div class="v">'+new Date().toLocaleDateString('pt-BR')+'</div></div></div><div class="sec"><div class="sec-t">Aulas por dura\u00e7\u00e3o</div><div class="mg"><div class="mc"><div class="v">'+aulas1h+'</div><div class="lb">Aulas de 1 hora</div><div class="s">'+aulas1h+'h</div></div><div class="mc"><div class="v">'+aulas1h30+'</div><div class="lb">Aulas de 1h30</div><div class="s">'+aulas1h30+'h30</div></div><div class="mc"><div class="v">'+aulas2h+'</div><div class="lb">Aulas de 2 horas</div><div class="s">'+(aulas2h*2)+'h</div></div></div></div><div class="sec"><div class="sec-t">Status</div><div class="sg"><div class="sc"><div class="d" style="background:#16A34A"></div><div><div class="v">'+concluidas+'</div><div class="lb">Conclu\u00eddas</div></div></div><div class="sc"><div class="d" style="background:#DC2626"></div><div><div class="v">'+faltas+'</div><div class="lb">Faltas</div></div></div><div class="sc"><div class="d" style="background:#F59E0B"></div><div><div class="v">'+justificadas+'</div><div class="lb">Justificadas</div></div></div><div class="sc"><div class="d" style="background:#2563EB"></div><div><div class="v">'+reposicoes+'</div><div class="lb">Reposi\u00e7\u00f5es</div></div></div><div class="sc"><div class="d" style="background:#F97316"></div><div><div class="v">'+avulsas+'</div><div class="lb">Avulsas</div></div></div></div></div><div class="sec" style="padding-bottom:0"><div class="sec-t">Detalhamento</div><table><thead><tr><th>Data</th><th>Hor\u00e1rio</th><th>Aluno</th><th>Dura\u00e7\u00e3o</th><th>Status</th><th>Observação</th></tr></thead><tbody>'+rows+'</tbody></table></div><div class="tot"><div class="lb">Total de horas-aula</div><div class="v">'+totalHorasStr+'</div></div>'+descontoHtml+'<div class="ft"><span>Descomplica \u2014 Gest\u00e3o Escolar</span><span>'+new Date().toLocaleDateString('pt-BR')+'</span></div></body></html>';
     const w = window.open('','_blank');
     if(w){w.document.write(html);w.document.close();w.onload=()=>w.print();}
   };
@@ -478,6 +503,7 @@ export default function AbsencesView() {
             <span className="text-xs text-gray-500">
               {pagaveis.length} aula(s) ({totalHoras.toFixed(1)}h) pagável(is) nesse filtro · {fmtMoeda(valorCalculado)} calculado pra {selectedTeacher?.name}
               {pagSemMarcacao > 0 && <span className="text-yellow-600 font-bold"> · ⚠ {pagSemMarcacao} sem marcação</span>}
+              {descontosLista.length > 0 && <span className="text-red-600 font-bold"> · desconto de {descontosLista.length} aula(s): −{fmtMoeda(descontoValor)} → {fmtMoeda(valorAPagar)} a pagar</span>}
             </span>
             <button onClick={abrirPagamento}
               className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-xl text-sm font-bold transition-all">
@@ -500,6 +526,9 @@ export default function AbsencesView() {
               {pagVagasSubstituidas > 0 && <p className="text-gray-500 mt-1">{pagVagasSubstituidas} vaga(s) substituída(s) por outro aluno — a professora deu a aula, que conta na linha do substituto.</p>}
               {pagRepoJaPagas > 0 && <p className="text-gray-500 mt-1">{pagRepoJaPagas} reposição(ões) de aula já paga — não entram na conta.</p>}
               <p>Grade mensal: {gradeMensal} aulas · Valor por aula: {fmtMoeda(valorPorAula)}</p>
+              {descontosLista.length > 0 && (
+                <p className="text-red-600 font-bold">Desconto: {descontosLista.length} aula(s) já paga(s) sem reposição (−{fmtMoeda(descontoValor)}). Calculado {fmtMoeda(valorCalculado)} → a pagar {fmtMoeda(valorAPagar)}.</p>
+              )}
               {pagSemMarcacao > 0 && (
                 <div className="text-yellow-600">
                   <p className="font-bold">⚠ {pagSemMarcacao} aula(s) já aconteceram sem marcação — não contam aqui:</p>
