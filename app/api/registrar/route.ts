@@ -8,6 +8,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 // Idempotencia: cada lancamento tem um "id" unico guardado em lancamentos_api; repetir a chamada nao duplica.
 // Serie mensal: "meses" de 1 a 120 repete o mesmo valor todo mes a partir de "data".
 // "simular": true mostra o que seria criado, sem gravar nada.
+// DELETE /api/registrar com o id apaga o lancamento (ou a serie) e o controle de duplicados.
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -228,5 +229,86 @@ export async function POST(req: NextRequest) {
   } catch (e) {
     console.error('api/registrar', e);
     return NextResponse.json({ error: 'erro ao registrar' }, { status: 500 });
+  }
+}
+
+// DELETE /api/registrar  { "id": "...", "simular": true? }  (ou ?id=...)
+// Apaga o lancamento criado por esse id (e toda a serie mensal, se for o caso) e o controle de duplicados,
+// para o mesmo id poder ser lancado de novo. So mexe em registros que o proprio /api/registrar criou.
+export async function DELETE(req: NextRequest) {
+  if (!autorizado(req)) return NextResponse.json({ error: 'nao autorizado' }, { status: 401 });
+  try {
+    let body: any = {};
+    try {
+      const txt = await req.text();
+      if (txt.trim()) body = JSON.parse(txt);
+    } catch {
+      return NextResponse.json({ error: 'json invalido' }, { status: 400 });
+    }
+    if (!body || typeof body !== 'object') body = {};
+    const url = new URL(req.url);
+    const bruto = body.id ?? url.searchParams.get('id');
+    const id = bruto !== undefined && bruto !== null ? String(bruto).trim().slice(0, 80) : '';
+    if (!id) return NextResponse.json({ error: 'id obrigatorio' }, { status: 400 });
+    const simular = body.simular === true || url.searchParams.get('simular') === 'true';
+
+    const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+
+    // Chaves possiveis: lancamento unico (api:<id>) ou serie mensal (api:<id>:1 ... api:<id>:120).
+    const chaves = ['api:' + id];
+    for (let i = 1; i <= 120; i++) chaves.push(`api:${id}:${i}`);
+    const { data: ctl, error: ctlErr } = await supabase.from('lancamentos_api').select('id, tabela, registro_id, tipo').in('id', chaves);
+    if (ctlErr) throw ctlErr;
+    if (!ctl || ctl.length === 0) return NextResponse.json({ ok: false, error: 'id nao encontrado' }, { status: 404 });
+
+    const TABELAS = ['expenses', 'monthly_payments'];
+    const idsPorTabela = new Map<string, string[]>();
+    for (const c of ctl as { tabela: string; registro_id: string }[]) {
+      if (!TABELAS.includes(c.tabela) || !c.registro_id) continue;
+      idsPorTabela.set(c.tabela, [...(idsPorTabela.get(c.tabela) || []), c.registro_id]);
+    }
+
+    // Le o que existe hoje (para mostrar o que sera/foi apagado).
+    const itens: { data: string; descricao: string; valor: number }[] = [];
+    for (const [tabela, ids] of idsPorTabela) {
+      const colDesc = tabela === 'expenses' ? 'description' : 'student_name';
+      let q = supabase.from(tabela).select(`id, ${colDesc}, amount, due_date`).in('id', ids);
+      if (tabela === 'monthly_payments') q = q.eq('is_extra', true);
+      const { data: linhas, error: lerErr } = await q;
+      if (lerErr) throw lerErr;
+      for (const r of (linhas || []) as any[]) itens.push({ data: r.due_date, descricao: r[colDesc], valor: Number(r.amount) });
+    }
+    itens.sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
+    const total = Math.round(itens.reduce((s, i) => s + i.valor, 0) * 100) / 100;
+    const tipo = ctl[0].tipo;
+    const resumo = itens.length === 0
+      ? `Nada para apagar em ${id} (so o controle de duplicados)`
+      : itens.length === 1
+        ? `${tipo === 'receita' ? 'Receita' : 'Despesa'} R$ ${brl(itens[0].valor)} · ${itens[0].descricao} · ${itens[0].data}`
+        : `${itens.length} lancamentos · ${itens[0].descricao} · de ${itens[0].data} ate ${itens[itens.length - 1].data} · total R$ ${brl(total)}`;
+    const exemplo = itens.slice(0, 3);
+
+    if (simular) {
+      return NextResponse.json({ ok: true, simulacao: true, id, apagaria: itens.length, controles: ctl.length, total, exemplo, resumo });
+    }
+
+    // 1) apaga os lancamentos; 2) so depois o controle (se algo falhar no meio, repetir a chamada termina o servico).
+    let apagados = 0;
+    for (const [tabela, ids] of idsPorTabela) {
+      let d = supabase.from(tabela).delete().in('id', ids);
+      if (tabela === 'monthly_payments') d = d.eq('is_extra', true);
+      const { data: feitos, error: delErr } = await d.select('id');
+      if (delErr) throw delErr;
+      apagados += (feitos || []).length;
+    }
+    const { error: ctlDelErr } = await supabase.from('lancamentos_api').delete().in('id', (ctl as { id: string }[]).map((c) => c.id));
+    if (ctlDelErr) throw ctlDelErr;
+
+    return NextResponse.json({ ok: true, id, apagados, controles: ctl.length, total, exemplo, resumo, pode_lancar_de_novo: true });
+  } catch (e) {
+    console.error('api/registrar DELETE', e);
+    return NextResponse.json({ error: 'erro ao apagar' }, { status: 500 });
   }
 }
